@@ -4442,6 +4442,13 @@ pub fn normalise_rect([l, t, r, b]: [i32; 4]) -> [i32; 4] {
 }
 
 pub fn sprite_set_prop(sprite_id: i16, prop_name: Symbol, value: Datum) -> Result<(), ScriptError> {
+    // foreColor/backColor aceitam RGB além de índices de paleta.
+    // Reutiliza os setters de cor antes da comparação que tenta converter para int.
+    let prop_name = match (&value, prop_name.into_builtin()) {
+        (Datum::ColorRef(_), Some(BuiltInSymbol::ForeColor)) => Symbol::builtin(BuiltInSymbol::Color),
+        (Datum::ColorRef(_), Some(BuiltInSymbol::BackColor)) => Symbol::builtin(BuiltInSymbol::BgColor),
+        _ => prop_name,
+    };
     // Director silently ignores property writes to invalid sprite refs. A
     // script doing `sprite(N).prop = X` where N came from a list-lookup
     // returning -1 (not-found sentinel) is legitimate Lingo — verified in

@@ -3541,7 +3541,7 @@ impl WebGL2Renderer {
             //   shape renders its raw pink gradient and blends pink over
             //   the destination instead of producing the wood-tinted
             //   color the texturecolor multiply was meant to give.
-            (bitmap_bit_depth == 32 && (ink == 0 || ink == 8 || ink == 9 || ink == 36)) ||
+            (bitmap_bit_depth == 32 && (ink == 0 || ink == 4 || ink == 8 || ink == 9 || ink == 36)) ||
             // Indexed (2-8 bit) colorize: ink 0 (Copy palette interpolation),
             // ink 8 (Matte) and ink 9 (Mask) — all three apply the
             // foreColor→bgColor lerp on near-grayscale pixels in
@@ -4375,7 +4375,12 @@ impl WebGL2Renderer {
         // hide content pixels that match bgColor.
         let is_ink36_alpha_baked = ink == 36 && bitmap_bit_depth == 32 && bitmap_use_alpha;
         let text_needs_alpha = is_rendered_text && (ink == 36 || ink == 2 || bg_color_rgb == (255, 255, 255));
-        let ink_mode = if text_needs_alpha {
+        // A rampa de Not Copy já foi aplicada na textura; não inverter novamente.
+        let tinted_not_copy = ink == 4 && bitmap_bit_depth == 32
+            && matches!(colorize_params, Some((f, b, ..)) if f || b);
+        let ink_mode = if tinted_not_copy {
+            InkMode::Copy
+        } else if text_needs_alpha {
             InkMode::Copy
         } else if is_button_alpha_matte {
             InkMode::Copy
@@ -4725,7 +4730,7 @@ impl WebGL2Renderer {
             // to black — a correctly shaped, entirely black blast.
             (1, _) => true,
             (32, 0) => true,                    // 32-bit ink 0: grayscale remap
-            (32, 8) | (32, 9) => true,          // 32-bit ink 8/9: foreColor only
+            (32, 4) | (32, 8) | (32, 9) => true,          // 32-bit ink 8/9: foreColor only
             (32, 36) => true,                   // 32-bit ink 36: foreColor MULTIPLICATIVE tint
             (d, 0) if d <= 8 => true,           // indexed ink 0: palette index interpolation
             (d, 8) | (d, 9) if d <= 8 => true,  // indexed ink 8/9: foreColor only
@@ -4800,6 +4805,8 @@ impl WebGL2Renderer {
         // while keeping interior pixels (even if same color) opaque
         // For 32-bit, only applies when use_alpha is false (otherwise embedded alpha is used)
         let should_use_matte_ink8 = ink == 8 && (is_indexed || is_16bit || (is_32bit && !bitmap.use_alpha));
+        // Not Copy usa a silhueta original antes de inverter/colorir o avatar.
+        let should_use_matte_ink4 = ink == 4 && is_32bit && !bitmap.use_alpha;
         // Ink 9 (Mask) uses matte for 32-bit bitmaps (embedded alpha like ink 8)
         let should_use_matte_ink9 = ink == 9 && (is_32bit && !bitmap.use_alpha);
         // Ink 41 (Darken) uses matte for indexed, 16-bit, and 32-bit bitmaps
@@ -4845,7 +4852,8 @@ impl WebGL2Renderer {
         let is_ink39_indexed_transparent = ink == 39 && is_indexed_not_1bit;
         // Total: when to use matte (either pre-computed or on-the-fly)
         // Note: ink 33 uses color-key in shader, NOT matte
-        let should_use_matte = should_use_matte_ink0 || should_use_matte_ink7 || should_use_matte_ink8 || should_use_matte_ink9 || should_use_matte_ink32 || should_use_matte_ink41;
+        let should_use_matte = should_use_matte_ink0 || should_use_matte_ink7 || should_use_matte_ink8
+            || should_use_matte_ink4 || should_use_matte_ink9 || should_use_matte_ink32 || should_use_matte_ink41;
 
         // For ink 7, 8, 9, and 41, ALWAYS compute matte (flood-fill from edges)
         // This matches score rendering behavior where these inks use matte
@@ -4858,7 +4866,7 @@ impl WebGL2Renderer {
         let ink_41_needs_matte = ink == 41 && (is_indexed || is_16bit || (is_32bit && !bitmap.use_alpha));
         let ink_32_needs_matte = ink == 32 && (is_indexed || is_16bit || (is_32bit && !bitmap.use_alpha));
 
-        let needs_computed_matte = (bitmap.matte.is_none() || ink_7_needs_matte || ink_8_needs_matte || ink_9_needs_matte || ink_32_needs_matte || ink_41_needs_matte)
+        let needs_computed_matte = (bitmap.matte.is_none() || should_use_matte_ink4 || ink_7_needs_matte || ink_8_needs_matte || ink_9_needs_matte || ink_32_needs_matte || ink_41_needs_matte)
             && should_use_matte
             && width > 0
             && height > 0
@@ -4879,7 +4887,7 @@ impl WebGL2Renderer {
                 || (is_16bit && ink == 41)
                 // 32-bit bitmaps: no matte for ink 0 (Director doesn't use matte on 32-bit ink 0)
                 // 32-bit bitmaps WITHOUT use_alpha ink 8: ALWAYS use matte (flood-fill transparency)
-                || (is_32bit && !bitmap.use_alpha && ink == 8)
+                || (is_32bit && !bitmap.use_alpha && (ink == 4 || ink == 8))
                 // 32-bit bitmaps WITHOUT use_alpha ink 9: ALWAYS use matte (embedded alpha)
                 || (is_32bit && !bitmap.use_alpha && ink == 9)
                 // 32-bit bitmaps WITHOUT use_alpha ink 41: ALWAYS use matte with bgColor
@@ -4923,7 +4931,10 @@ impl WebGL2Renderer {
                 //   Using sprite_bg_color here would re-flood the matte every time bgColor
                 //   changes, causing real bg pixels to render as colored blobs.
                 // - Other inks: use edge color
-                let bg_color_for_matte = if ink == 8 || ink == 9 {
+                let bg_color_for_matte = if ink == 4 || ink == 8 {
+                    // bgColor colore o desenho; a máscara vem da borda da imagem.
+                    bitmap.get_pixel_color(palettes, 0, 0)
+                } else if ink == 9 {
                     sprite_bg_color.unwrap_or_else(|| bitmap.get_pixel_color(palettes, 0, 0))
                 } else if ink == 41 {
                     (255u8, 255u8, 255u8)
@@ -5232,7 +5243,25 @@ impl WebGL2Renderer {
                             let min_c = r.min(g).min(b);
                             let near_grayscale = max_c.saturating_sub(min_c) <= 16;
 
-                            if ink == 36 && has_fore && !near_grayscale {
+                            if ink == 4 {
+                                // Not Copy com cores explícitas: inverte a rampa, não as cores RGB finais.
+                                let t = gray as f32 / 255.0;
+                                let fg = if has_fore { fg_rgb } else { (0, 0, 0) };
+                                let bg = if has_back { bg_rgb } else { (255, 255, 255) };
+                                (
+                                    ((1.0 - t) * bg.0 as f32 + t * fg.0 as f32) as u8,
+                                    ((1.0 - t) * bg.1 as f32 + t * fg.1 as f32) as u8,
+                                    ((1.0 - t) * bg.2 as f32 + t * fg.2 as f32) as u8,
+                                )
+                            } else if ink == 8 && has_fore && has_back {
+                                // Duas cores explícitas remapeiam a figura inteira (X-Ray).
+                                let t = gray as f32 / 255.0;
+                                (
+                                    ((1.0 - t) * fg_rgb.0 as f32 + t * bg_rgb.0 as f32) as u8,
+                                    ((1.0 - t) * fg_rgb.1 as f32 + t * bg_rgb.1 as f32) as u8,
+                                    ((1.0 - t) * fg_rgb.2 as f32 + t * bg_rgb.2 as f32) as u8,
+                                )
+                            } else if ink == 36 && has_fore && !near_grayscale {
                                 // Ink 36 (BgTransparent) on a 32-bit bitmap
                                 // with explicit foreColor: multiplicative
                                 // tint. Director's CS private-studio

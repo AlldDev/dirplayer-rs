@@ -62,6 +62,9 @@ impl InkMode {
                 | InkMode::Ghost
                 | InkMode::NotGhost
                 | InkMode::Darken
+                // Lightest/Darkest também precisam receber bgColor e tolerância.
+                | InkMode::Light
+                | InkMode::Dark
                 | InkMode::AddPin
                 | InkMode::SubPin
                 | InkMode::Lighten
